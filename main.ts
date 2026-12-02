@@ -11,78 +11,108 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const INPUT_DIR = process.env.MAKFUN_INPUT_DIR || process.env.MAKEFUN_INPUT_DIR || "/input";
-const OUTPUT_DIR = process.env.MAKFUN_OUTPUT_DIR || process.env.MAKEFUN_OUTPUT_DIR || "/output";
+const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR || "/input";
+const OUTPUT_DIR = "/output";
 
-// Recipe for one cake (imperial units).
-const RECIPE: Record<string, number> = {
-  banana: 3,
-  flour: 1, // cup
-  sugar: 0.5, // cup
-  butter: 0.25, // cup
-  egg: 2,
-  milk: 0.25, // cup
-};
-
-// Convert a quantity to recipe units (cups for dry/wet, count for eggs/bananas).
-function toRecipeUnits(name: string, value: number, unit: string): number {
-  const n = name.toLowerCase();
-  const u = unit.toLowerCase();
-  if (n === "banana" || n === "egg") return value;
-  if (n === "flour" || n === "sugar" || n === "butter" || n === "milk") {
-    if (u === "cup" || u === "cups" || u === "c") return value;
-    if (u === "tbsp" || u === "tablespoon" || u === "tablespoons") return value / 16;
-    if (u === "tsp" || u === "teaspoon" || u === "teaspoons") return value / 48;
-    if (u === "ml") return value / 236.588;
-    if (u === "l" || u === "liter" || u === "litre") return value * 4.22675;
-    if (u === "g") {
-      // rough grams-to-cup per ingredient
-      const gramsPerCup: Record<string, number> = { flour: 120, sugar: 200, butter: 227, milk: 240 };
-      return value / (gramsPerCup[n] ?? 200);
-    }
-    if (u === "oz") return value / 8; // approx 1 cup = 8 oz
-  }
-  return value;
+interface Ingredient {
+  name: string;
+  amount: number;
+  unit: string;
 }
 
-function parseIngredient(line: string): { name: string; value: number; unit: string } | null {
-  const m = line.trim().match(/^([A-Za-z ]+?)\s+([0-9]+(?:\.[0-9]+)?)\s+([A-Za-z]+)$/);
-  if (!m) return null;
-  return { name: m[1].trim().toLowerCase(), value: parseFloat(m[2]), unit: m[3] };
+function parseAmount(raw: string): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normaliseUnit(unit: string): string {
+  const u = unit.trim().toLowerCase();
+  if (["g", "gram", "grams"].includes(u)) return "g";
+  if (["kg", "kilo", "kilos"].includes(u)) return "kg";
+  if (["ml", "millilitre", "milliliter"].includes(u)) return "ml";
+  if (["l", "litre", "liter"].includes(u)) return "l";
+  if (["cup", "cups"].includes(u)) return "cup";
+  if (["tbsp", "tablespoon", "tablespoons"].includes(u)) return "tbsp";
+  if (["tsp", "teaspoon", "teaspoons"].includes(u)) return "tsp";
+  return u;
+}
+
+function toGrams(amount: number, unit: string): number {
+  switch (unit) {
+    case "g": return amount;
+    case "kg": return amount * 1000;
+    case "cup": return amount * 240;
+    case "tbsp": return amount * 15;
+    case "tsp": return amount * 5;
+    default: return amount;
+  }
+}
+
+function readIngredients(dir: string): Ingredient[] {
+  const out: Ingredient[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir).sort();
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const full = path.join(dir, name);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    let text = "";
+    try {
+      text = fs.readFileSync(full, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z][A-Za-z \-]*?)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$/);
+      if (!m) continue;
+      out.push({ name: m[1].trim().toLowerCase(), amount: parseAmount(m[2]), unit: normaliseUnit(m[3]) });
+    }
+  }
+  return out;
 }
 
 function main(): void {
-  const available: Record<string, number> = {};
-  let raw = "";
+  const ings = readIngredients(INPUT_DIR);
+  const byName = new Map<string, number>();
+  for (const ing of ings) {
+    byName.set(ing.name, (byName.get(ing.name) || 0) + toGrams(ing.amount, ing.unit));
+  }
+
+  const flour = byName.get("flour") || 0;
+  const sugar = byName.get("sugar") || 0;
+  const banana = byName.get("banana") || byName.get("bananas") || 0;
+  const butter = byName.get("butter") || 0;
+  const egg = byName.get("egg") || byName.get("eggs") || 0;
+
+  const perCake = { flour: 200, sugar: 100, banana: 120, butter: 100, egg: 1 };
+  const limits: number[] = [];
+  if (flour > 0) limits.push(Math.floor(flour / perCake.flour));
+  if (sugar > 0) limits.push(Math.floor(sugar / perCake.sugar));
+  if (banana > 0) limits.push(Math.floor(banana / perCake.banana));
+  if (butter > 0) limits.push(Math.floor(butter / perCake.butter));
+  if (egg > 0) limits.push(Math.floor(egg / perCake.egg));
+
+  const cakes = limits.length ? Math.min(...limits) : 0;
+
+  const result = { cakes, ingredients: byName };
+  const text = JSON.stringify(result, null, 2) + "\n";
+
   try {
-    raw = fs.readFileSync(path.join(INPUT_DIR, "ingredients.txt"), "utf8");
+    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   } catch {
-    try {
-      raw = fs.readFileSync(path.join(INPUT_DIR, "ingredients"), "utf8");
-    } catch {
-      raw = "";
-    }
+    // output dir may already exist
   }
-
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const ing = parseIngredient(line);
-    if (!ing) continue;
-    const units = toRecipeUnits(ing.name, ing.value, ing.unit);
-    available[ing.name] = (available[ing.name] ?? 0) + units;
-  }
-
-  let cakes = Infinity;
-  for (const [name, need] of Object.entries(RECIPE)) {
-    const have = available[name] ?? 0;
-    if (need > 0) cakes = Math.min(cakes, Math.floor(have / need));
-  }
-  if (!Number.isFinite(cakes)) cakes = 0;
-
-  const result = `One Pound, One Perfect Banana Cake\nwhole cakes: ${cakes}\n`;
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "result.txt"), result);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "result.json"), JSON.stringify({ cakes }, null, 2) + "\n");
+  fs.writeFileSync(path.join(OUTPUT_DIR, "result.txt"), text);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "result.json"), text);
 }
 
 main();
