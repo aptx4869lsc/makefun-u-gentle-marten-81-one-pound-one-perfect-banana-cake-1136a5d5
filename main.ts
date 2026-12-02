@@ -14,105 +14,92 @@ import * as path from "node:path";
 const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR || "/input";
 const OUTPUT_DIR = "/output";
 
-interface Ingredient {
-  name: string;
-  amount: number;
-  unit: string;
+// Recipe: one cake needs these amounts (in grams / millilitres).
+const RECIPE: Record<string, number> = {
+  banana: 300,
+  flour: 250,
+  sugar: 150,
+  butter: 100,
+  egg: 50,
+  milk: 120,
+};
+
+// Unit tables: everything is normalised to grams (mass) or millilitres
+// (volume). Tables are small and complete on purpose: no third-party data.
+const MASS_TO_GRAM: Record<string, number> = {
+  g: 1,
+  kg: 1000,
+  mg: 0.001,
+  oz: 28.3495,
+  lb: 453.592,
+};
+
+const VOLUME_TO_ML: Record<string, number> = {
+  ml: 1,
+  l: 1000,
+  tsp: 4.92892,
+  tbsp: 14.7868,
+  cup: 236.588,
+};
+
+// Ingredients that are measured by volume rather than mass.
+const VOLUME_INGREDIENTS = new Set(["milk"]);
+
+function parseAmount(line: string): { name: string; value: number; unit: string } | null {
+  const m = line.trim().match(/^([A-Za-z ]+?)\s+([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)$/);
+  if (!m) return null;
+  const name = m[1].trim().toLowerCase();
+  const value = parseFloat(m[2]);
+  const unit = m[3].toLowerCase();
+  return { name, value, unit };
 }
 
-function parseAmount(raw: string): number {
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function normaliseUnit(unit: string): string {
-  const u = unit.trim().toLowerCase();
-  if (["g", "gram", "grams"].includes(u)) return "g";
-  if (["kg", "kilo", "kilos"].includes(u)) return "kg";
-  if (["ml", "millilitre", "milliliter"].includes(u)) return "ml";
-  if (["l", "litre", "liter"].includes(u)) return "l";
-  if (["cup", "cups"].includes(u)) return "cup";
-  if (["tbsp", "tablespoon", "tablespoons"].includes(u)) return "tbsp";
-  if (["tsp", "teaspoon", "teaspoons"].includes(u)) return "tsp";
-  return u;
-}
-
-function toGrams(amount: number, unit: string): number {
-  switch (unit) {
-    case "g": return amount;
-    case "kg": return amount * 1000;
-    case "cup": return amount * 240;
-    case "tbsp": return amount * 15;
-    case "tsp": return amount * 5;
-    default: return amount;
+function normalise(ingredient: string, value: number, unit: string): number {
+  if (VOLUME_INGREDIENTS.has(ingredient)) {
+    const factor = VOLUME_TO_ML[unit];
+    if (factor === undefined) return 0;
+    return value * factor;
   }
+  const factor = MASS_TO_GRAM[unit];
+  if (factor === undefined) return 0;
+  return value * factor;
 }
 
-function readIngredients(dir: string): Ingredient[] {
-  const out: Ingredient[] = [];
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir).sort();
-  } catch {
-    return out;
+function readInput(): string[] {
+  const file = path.join(INPUT_DIR, "ingredients.txt");
+  if (fs.existsSync(file)) return fs.readFileSync(file, "utf8").split("\n");
+  const fallback = path.join(INPUT_DIR, "input.txt");
+  if (fs.existsSync(fallback)) return fs.readFileSync(fallback, "utf8").split("\n");
+  return [];
+}
+
+function solve(lines: string[]): number {
+  const have: Record<string, number> = {};
+  for (const line of lines) {
+    const parsed = parseAmount(line);
+    if (!parsed) continue;
+    const amount = normalise(parsed.name, parsed.value, parsed.unit);
+    if (!(parsed.name in have)) have[parsed.name] = 0;
+    have[parsed.name] += amount;
   }
-  for (const name of names) {
-    const full = path.join(dir, name);
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(full);
-    } catch {
-      continue;
-    }
-    if (!st.isFile()) continue;
-    let text = "";
-    try {
-      text = fs.readFileSync(full, "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/^\s*([A-Za-z][A-Za-z \-]*?)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$/);
-      if (!m) continue;
-      out.push({ name: m[1].trim().toLowerCase(), amount: parseAmount(m[2]), unit: normaliseUnit(m[3]) });
-    }
+
+  let cakes = Infinity;
+  for (const [ingredient, need] of Object.entries(RECIPE)) {
+    const available = have[ingredient] ?? 0;
+    if (available <= 0) return 0;
+    cakes = Math.min(cakes, Math.floor(available / need));
   }
-  return out;
+  return cakes === Infinity ? 0 : cakes;
 }
 
 function main(): void {
-  const ings = readIngredients(INPUT_DIR);
-  const byName = new Map<string, number>();
-  for (const ing of ings) {
-    byName.set(ing.name, (byName.get(ing.name) || 0) + toGrams(ing.amount, ing.unit));
-  }
+  const lines = readInput();
+  const cakes = solve(lines);
+  const text = `${cakes}\n`;
 
-  const flour = byName.get("flour") || 0;
-  const sugar = byName.get("sugar") || 0;
-  const banana = byName.get("banana") || byName.get("bananas") || 0;
-  const butter = byName.get("butter") || 0;
-  const egg = byName.get("egg") || byName.get("eggs") || 0;
-
-  const perCake = { flour: 200, sugar: 100, banana: 120, butter: 100, egg: 1 };
-  const limits: number[] = [];
-  if (flour > 0) limits.push(Math.floor(flour / perCake.flour));
-  if (sugar > 0) limits.push(Math.floor(sugar / perCake.sugar));
-  if (banana > 0) limits.push(Math.floor(banana / perCake.banana));
-  if (butter > 0) limits.push(Math.floor(butter / perCake.butter));
-  if (egg > 0) limits.push(Math.floor(egg / perCake.egg));
-
-  const cakes = limits.length ? Math.min(...limits) : 0;
-
-  const result = { cakes, ingredients: byName };
-  const text = JSON.stringify(result, null, 2) + "\n";
-
-  try {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  } catch {
-    // output dir may already exist
-  }
+  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUTPUT_DIR, "result.txt"), text);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "result.json"), text);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "result.json"), JSON.stringify({ cakes }) + "\n");
 }
 
 main();
